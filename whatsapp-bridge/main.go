@@ -1001,6 +1001,23 @@ func (d *MediaDownloader) GetMediaType() whatsmeow.MediaType {
 }
 
 // Function to download media from a message
+// localMediaName builds the on-disk name for a downloaded attachment. Names made
+// from the arrival second, or chosen by the sender, repeat, so the message ID keeps
+// two messages from sharing a file. Characters Windows rejects (or, for ':', treats
+// as a hidden data stream) are replaced, and long names keep their ending.
+func localMediaName(messageID, filename string) string {
+	name := strings.Map(func(r rune) rune {
+		if r < ' ' || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return '_'
+		}
+		return r
+	}, messageID+"_"+filename)
+	if len(name) > 200 {
+		name = name[:64] + strings.ToValidUTF8(name[len(name)-136:], "")
+	}
+	return strings.TrimRight(name, ". ")
+}
+
 func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string) (bool, string, string, string, error) {
 	// Query the database for the message
 	var mediaType, filename, url string
@@ -1049,7 +1066,7 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	}
 
 	// Generate a local path for the file
-	localPath = fmt.Sprintf("%s/%s", chatDir, filename)
+	localPath = fmt.Sprintf("%s/%s", chatDir, localMediaName(messageID, filename))
 
 	// Get absolute path
 	absPath, err := filepath.Abs(localPath)
