@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/binary"
@@ -485,7 +486,7 @@ func (m *CallManager) Get(callID string) (call *meowcaller.Call, ready chan stru
 // WHATSAPP_CALL_ALLOWLIST is unset, every recipient is allowed (matching
 // send_message's existing trust model). If set, it's a comma-separated list of
 // phone numbers/JIDs and recipient must match one of them (bare-number comparison,
-// so "919952743202" matches "919952743202@s.whatsapp.net"). This exists because
+// so "15550100000" matches "15550100000@s.whatsapp.net"). This exists because
 // call_converse lets a call actually talk, which turns the pre-existing "any
 // WhatsApp contact can prompt-inject the LLM" gap (ROADMAP.md, P3) from "send an
 // unwanted message" into "hold an AI-voiced conversation with an arbitrary number" -
@@ -1000,24 +1001,26 @@ func (d *MediaDownloader) GetMediaType() whatsmeow.MediaType {
 	return d.MediaType
 }
 
-// Function to download media from a message
 // localMediaName builds the on-disk name for a downloaded attachment. Names made
-// from the arrival second, or chosen by the sender, repeat, so the message ID keeps
-// two messages from sharing a file. Characters Windows rejects (or, for ':', treats
-// as a hidden data stream) are replaced, and long names keep their ending.
+// from the arrival second, or chosen by the sender, repeat, so a hash of the message
+// ID (also sender-chosen) keeps two messages from sharing a file. Characters Windows
+// rejects (or, for ':', treats as a hidden data stream) are replaced, and long names
+// keep their ending.
 func localMediaName(messageID, filename string) string {
 	name := strings.Map(func(r rune) rune {
 		if r < ' ' || strings.ContainsRune(`<>:"/\|?*`, r) {
 			return '_'
 		}
 		return r
-	}, messageID+"_"+filename)
-	if len(name) > 200 {
-		name = name[:64] + strings.ToValidUTF8(name[len(name)-136:], "")
+	}, filename)
+	if len(name) > 180 {
+		name = name[len(name)-180:]
 	}
-	return strings.TrimRight(name, ". ")
+	id := sha256.Sum256([]byte(messageID))
+	return strings.TrimRight(hex.EncodeToString(id[:8])+"_"+strings.ToValidUTF8(name, ""), ". ")
 }
 
+// Function to download media from a message
 func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string) (bool, string, string, string, error) {
 	// Query the database for the message
 	var mediaType, filename, url string

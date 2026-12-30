@@ -11,6 +11,10 @@ MESSAGES_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 API_TOKEN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'api_token.txt')
 WHATSAPP_API_BASE_URL = "http://127.0.0.1:8080/api"
 
+# The bridge is on this machine: never send its token or messages through a proxy.
+_bridge = requests.Session()
+_bridge.trust_env = False
+
 
 def _get_api_token() -> Optional[str]:
     """Read the bridge's shared-secret API token: env var first, then the file the
@@ -665,7 +669,7 @@ def send_message(recipient: str, message: str) -> Tuple[bool, str]:
             "message": message,
         }
         
-        response = requests.post(url, json=payload, headers=_auth_headers())
+        response = _bridge.post(url, json=payload, headers=_auth_headers())
 
         # Check if the request was successful
         if response.status_code == 200:
@@ -693,7 +697,7 @@ def place_call(recipient: str) -> Tuple[bool, str, Optional[str]]:
         url = f"{WHATSAPP_API_BASE_URL}/call"
         payload = {"recipient": recipient}
 
-        response = requests.post(url, json=payload, headers=_auth_headers())
+        response = _bridge.post(url, json=payload, headers=_auth_headers())
 
         if response.status_code == 200:
             result = response.json()
@@ -717,7 +721,7 @@ def hangup_call(call_id: str) -> Tuple[bool, str]:
         url = f"{WHATSAPP_API_BASE_URL}/call/hangup"
         payload = {"call_id": call_id}
 
-        response = requests.post(url, json=payload, headers=_auth_headers())
+        response = _bridge.post(url, json=payload, headers=_auth_headers())
 
         if response.status_code == 200:
             result = response.json()
@@ -750,7 +754,7 @@ def call_converse(call_id: str, message: str) -> Tuple[bool, str, str]:
 
         # This endpoint can legitimately take ~100s+ (waiting for answer, playing
         # the message, then listening for a real person to finish speaking).
-        response = requests.post(url, json=payload, headers=_auth_headers(), timeout=150)
+        response = _bridge.post(url, json=payload, headers=_auth_headers(), timeout=150)
 
         if response.status_code == 200:
             result = response.json()
@@ -786,7 +790,7 @@ def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
             "media_path": media_path
         }
         
-        response = requests.post(url, json=payload, headers=_auth_headers())
+        response = _bridge.post(url, json=payload, headers=_auth_headers())
         
         # Check if the request was successful
         if response.status_code == 200:
@@ -831,7 +835,7 @@ def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
             "media_path": media_path
         }
 
-        response = requests.post(url, json=payload, headers=_auth_headers())
+        response = _bridge.post(url, json=payload, headers=_auth_headers())
 
         # Check if the request was successful
         if response.status_code == 200:
@@ -872,7 +876,7 @@ def download_media(message_id: str, chat_jid: str) -> Optional[str]:
             "chat_jid": chat_jid
         }
         
-        response = requests.post(url, json=payload, headers=_auth_headers())
+        response = _bridge.post(url, json=payload, headers=_auth_headers())
         
         if response.status_code == 200:
             result = response.json()
