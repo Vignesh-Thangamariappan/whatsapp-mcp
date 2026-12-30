@@ -33,6 +33,7 @@ import (
 
 	"github.com/polymorfa/hypermeow"
 	waProto "github.com/polymorfa/hypermeow/binary/proto"
+	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/store/sqlstore"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
@@ -63,7 +64,7 @@ func NewMessageStore() (*MessageStore, error) {
 	}
 
 	// Open SQLite database for messages
-	db, err := sql.Open("sqlite", "file:store/messages.db?_pragma=foreign_keys(1)")
+	db, err := sql.Open("sqlite", "file:store/messages.db?_pragma=foreign_keys(1)&_time_format=sqlite")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open message database: %v", err)
 	}
@@ -1518,6 +1519,21 @@ func main() {
 			logger.Errorf("Failed to get device: %v", err)
 			return
 		}
+	}
+
+	// WhatsApp rejects old client versions (405), so use the current one rather than
+	// the version compiled into the library. Retry, because the network may not be up
+	// yet at logon. After about 5 minutes the built-in version is kept.
+	for attempt := 1; attempt <= 30; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		version, err := whatsmeow.GetLatestVersion(ctx, nil)
+		cancel()
+		if err == nil {
+			store.SetWAVersion(*version)
+			break
+		}
+		logger.Warnf("Failed to fetch latest WhatsApp version (attempt %d): %v", attempt, err)
+		time.Sleep(5 * time.Second)
 	}
 
 	// Create client instance
