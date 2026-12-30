@@ -40,7 +40,6 @@ ffmpeg. (ffmpeg is only for voice-note sending; skip it.)
 ```powershell
 git clone https://github.com/Vignesh-Thangamariappan/whatsapp-mcp.git "$HOME\whatsapp-mcp"
 cd "$HOME\whatsapp-mcp"
-git checkout feature/windows-lightweight   # drop this once the PR is merged to main
 ```
 
 If the folder already exists, `git pull` instead. Never overwrite `whatsapp-bridge\store\`:
