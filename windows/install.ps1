@@ -32,18 +32,29 @@ if ($RegisterTask) {
         throw 'Not paired yet. Run whatsapp-bridge.exe in a terminal first and scan the QR code.'
     }
 
-    # Cap the Go heap so the bridge stays small. It idles around 12 MB.
-    [Environment]::SetEnvironmentVariable('GOMEMLIMIT', '64MiB', 'User')
+    # Earlier versions capped the Go heap for the whole user account. Undo that.
+    if ([Environment]::GetEnvironmentVariable('GOMEMLIMIT', 'User') -eq '64MiB') {
+        [Environment]::SetEnvironmentVariable('GOMEMLIMIT', $null, 'User')
+    }
 
-    # Rotate the log on each start (keeps one old copy), then run hidden with output to the log.
-    $cmd = "Set-Location '$BridgeDir'; " +
+    # Run hidden with output to the log, and restart the bridge whenever it exits.
+    # The log is rotated (one old copy kept) before each start. The heap cap keeps
+    # the bridge small (it idles around 12 MB).
+    $dir = $BridgeDir -replace "'", "''"
+    $bin = $Exe -replace "'", "''"
+    $cmd = "Set-Location '$dir'; `$env:GOMEMLIMIT = '64MiB'; while (`$true) { " +
            "if ((Test-Path store\bridge.log) -and (Get-Item store\bridge.log).Length -gt 1MB) { Move-Item -Force store\bridge.log store\bridge.old.log }; " +
-           "& '$Exe' *>> store\bridge.log"
+           "& '$bin' *>> store\bridge.log; Start-Sleep 60 }"
     $action  = New-ScheduledTaskAction -Execute 'powershell.exe' `
         -Argument "-NoProfile -WindowStyle Hidden -Command `"$cmd`"" -WorkingDirectory $BridgeDir
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-        -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+        -ExecutionTimeLimit ([TimeSpan]::Zero)
+
+    # Stopping a task does not stop the bridge it started, so stop that too. Two
+    # bridges would fight over one WhatsApp session.
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    Get-Process whatsapp-bridge -ErrorAction SilentlyContinue | Where-Object Path -eq $Exe | Stop-Process -Force
 
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
     Start-ScheduledTask -TaskName $TaskName
@@ -61,11 +72,15 @@ uv --directory $ServerDir sync
 if ($LASTEXITCODE -ne 0) { throw 'uv sync failed' }
 
 Write-Host '==> Registering the MCP server with Claude Code (user scope)'
+# Windows PowerShell turns any stderr line from a native command into a terminating
+# error under 'Stop', so relax it for this one call.
+$ErrorActionPreference = 'Continue'
 $existing = claude mcp list 2>$null | Select-String -Pattern '^whatsapp:' -Quiet
+$ErrorActionPreference = 'Stop'
 if ($existing) {
     Write-Host "Already registered, skipping."
 } else {
-    claude mcp add -s user whatsapp -- uv --directory $ServerDir run main.py
+    claude mcp add -s user whatsapp '--' uv --directory $ServerDir run main.py
     if ($LASTEXITCODE -ne 0) { throw 'claude mcp add failed' }
 }
 
