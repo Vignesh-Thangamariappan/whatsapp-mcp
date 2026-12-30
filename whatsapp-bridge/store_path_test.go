@@ -29,9 +29,7 @@ func TestIsBlockedStorePath(t *testing.T) {
 	mustWrite("store/chat123/photo.jpg")
 	mustWrite("elsewhere/file.txt")
 
-	if err := os.Symlink(filepath.Join(dir, "store"), "storelink"); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+	linked := os.Symlink(filepath.Join(dir, "store"), "storelink") == nil
 
 	cases := []struct {
 		name string
@@ -46,13 +44,17 @@ func TestIsBlockedStorePath(t *testing.T) {
 		{"per-chat media allowed", "store/chat123/photo.jpg", false},
 		{"unrelated file allowed", "elsewhere/file.txt", false},
 		{"missing file", "store/nope.db", true},
+		{"network path", `\\host\share\a.png`, true},
+		{"long path prefix", `\\?\` + filepath.Join(dir, "store", "whatsapp.db"), true},
+		{"NT object prefix", `\??\` + filepath.Join(dir, "store", "whatsapp.db"), true},
+		{"data stream", "store/whatsapp.db::$DATA", true},
 	}
 	for _, c := range cases {
-		got, err := isBlockedStorePath(c.path)
-		if err != nil {
-			t.Errorf("%s: unexpected error %v", c.name, err)
+		if c.name == "via symlinked dir" && !linked {
 			continue
 		}
+		// An error always comes with blocked=true, so only the verdict matters.
+		got, _ := isBlockedStorePath(c.path)
 		if got != c.want {
 			t.Errorf("%s: isBlockedStorePath(%q) = %v, want %v", c.name, c.path, got, c.want)
 		}

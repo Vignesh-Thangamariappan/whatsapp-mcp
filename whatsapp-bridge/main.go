@@ -64,7 +64,7 @@ func NewMessageStore() (*MessageStore, error) {
 	}
 
 	// Open SQLite database for messages
-	db, err := sql.Open("sqlite", "file:store/messages.db?_pragma=foreign_keys(1)&_time_format=sqlite")
+	db, err := sql.Open("sqlite", "file:store/messages.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_time_format=sqlite")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open message database: %v", err)
 	}
@@ -529,7 +529,7 @@ func placeCall(callClient *meowcaller.Client, calls *CallManager, recipient stri
 	}
 
 	calls.Track(call)
-	fmt.Printf("Call placed to %s (call_id=%s)\n", recipient, call.ID())
+	fmt.Printf("Call placed (call_id=%s)\n", call.ID())
 	return true, fmt.Sprintf("Call placed to %s", recipient), call.ID()
 }
 
@@ -910,9 +910,9 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 
 		// Log based on message type
 		if mediaType != "" {
-			fmt.Printf("[%s] %s %s: [%s: %s] %s\n", timestamp, direction, sender, mediaType, filename, content)
+			fmt.Printf("[%s] %s [%s] (%d chars)\n", timestamp, direction, mediaType, len(content))
 		} else if content != "" {
-			fmt.Printf("[%s] %s %s: %s\n", timestamp, direction, sender, content)
+			fmt.Printf("[%s] %s text (%d chars)\n", timestamp, direction, len(content))
 		}
 	}
 }
@@ -1121,7 +1121,7 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 		return false, "", "", "", fmt.Errorf("failed to save media file: %v", err)
 	}
 
-	fmt.Printf("Successfully downloaded %s media to %s (%d bytes)\n", mediaType, absPath, len(mediaData))
+	fmt.Printf("Successfully downloaded %s media (%d bytes)\n", mediaType, len(mediaData))
 	return true, mediaType, filename, absPath, nil
 }
 
@@ -1145,59 +1145,38 @@ func extractDirectPathFromURL(url string) string {
 	return "/" + pathPart
 }
 
-// isBlockedStorePath reports whether path resolves to one of the bridge's own
-// top-level files under store/ (the session/message SQLite databases and the API
-// token) rather than a per-chat subdirectory. Resolves symlinks on both sides so a
-// symlinked media_path (or a symlinked store/) can't be used to route around it.
+// isBlockedStorePath reports whether path is store/ itself or one of its top-level
+// files (session and message databases, API token, log) rather than per-chat media.
+// It compares file identity on the exact string that will be opened, so no other
+// spelling of a store file gets through, and it blocks whatever it cannot check.
+// Network and device paths are refused outright.
 func isBlockedStorePath(path string) (bool, error) {
-	storeAbs, err := filepath.Abs("store")
-	if err != nil {
-		return false, err
-	}
-	storeReal, err := filepath.EvalSymlinks(storeAbs)
-	if err != nil {
-		// store/ not resolvable (e.g. doesn't exist yet) - fall back to the
-		// unresolved absolute path rather than skipping the check.
-		storeReal = storeAbs
-	}
-
-	pathAbs, err := filepath.Abs(path)
-	if err != nil {
-		return false, err
-	}
-	pathReal, err := filepath.EvalSymlinks(pathAbs)
-	if err != nil {
-		pathReal = pathAbs
-	}
-
-	if pathReal == storeReal {
+	slashed := filepath.ToSlash(path)
+	if strings.HasPrefix(slashed, "//") || strings.HasPrefix(slashed, "/??/") {
 		return true, nil
 	}
-
-	// Compare by file identity too. The string checks below assume Unix path
-	// semantics; on Windows, alternate spellings of the same file (\\?\C:\..., \\.\C:\...,
-	// UNC admin shares) don't share storeReal's prefix, so they would slip past.
-	if storeInfo, err := os.Stat(storeReal); err == nil {
-		if info, err := os.Stat(pathReal); err == nil && os.SameFile(info, storeInfo) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return true, err
+	}
+	storeInfo, err := os.Stat("store")
+	if err != nil {
+		return true, err
+	}
+	if os.SameFile(info, storeInfo) {
+		return true, nil
+	}
+	entries, err := os.ReadDir("store")
+	if err != nil {
+		return true, err
+	}
+	for _, entry := range entries {
+		entryInfo, err := os.Stat(filepath.Join("store", entry.Name()))
+		if err == nil && os.SameFile(info, entryInfo) {
 			return true, nil
 		}
-		if parent, err := os.Stat(filepath.Dir(pathReal)); err == nil && os.SameFile(parent, storeInfo) {
-			return true, nil // top-level child of store/
-		}
 	}
-
-	if !strings.HasPrefix(pathReal, storeReal+string(filepath.Separator)) {
-		return false, nil
-	}
-
-	rel, err := filepath.Rel(storeReal, pathReal)
-	if err != nil {
-		return true, nil // fail safe: can't establish the relation, block it
-	}
-	// Only top-level children of store/ are sensitive (whatsapp.db, messages.db,
-	// api_token.txt, plus SQLite -wal/-shm sidecars). Per-chat media lives one
-	// level deeper (store/<chat>/<file>) and is fine to re-send.
-	return !strings.Contains(rel, string(filepath.Separator)), nil
+	return false, nil
 }
 
 // loadOrCreateAPIToken returns the shared secret required to call the REST API.
@@ -1286,7 +1265,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, callC
 			return
 		}
 
-		fmt.Printf("Received request to send message to %s (media: %v)\n", req.Recipient, req.MediaPath != "")
+		fmt.Printf("Received request to send message (media: %v)\n", req.MediaPath != "")
 
 		// Send the message
 		success, message := sendWhatsAppMessage(client, req.Recipient, req.Message, req.MediaPath)
@@ -1377,7 +1356,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, callC
 			return
 		}
 
-		fmt.Printf("Received request to place a call to %s\n", req.Recipient)
+		fmt.Println("Received request to place a call")
 
 		success, message, callID := placeCall(callClient, calls, req.Recipient)
 		fmt.Println("Call placed", success)
@@ -1446,10 +1425,10 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, callC
 			return
 		}
 
-		fmt.Printf("Speaking on call %s: %q\n", req.CallID, req.Message)
+		fmt.Printf("Speaking on call %s (%d chars)\n", req.CallID, len(req.Message))
 
 		success, message, reply := converseOnCall(calls, req.CallID, req.Message)
-		fmt.Printf("Converse turn on call %s: success=%v reply=%q\n", req.CallID, success, reply)
+		fmt.Printf("Converse turn on call %s: success=%v (reply %d chars)\n", req.CallID, success, len(reply))
 
 		w.Header().Set("Content-Type", "application/json")
 		if !success {
@@ -1499,13 +1478,13 @@ func main() {
 	// Create directory for database if it doesn't exist
 	if err := os.MkdirAll("store", 0700); err != nil {
 		logger.Errorf("Failed to create store directory: %v", err)
-		return
+		os.Exit(1)
 	}
 
-	container, err := sqlstore.New(context.Background(), "sqlite", "file:store/whatsapp.db?_pragma=foreign_keys(1)", dbLog)
+	container, err := sqlstore.New(context.Background(), "sqlite", "file:store/whatsapp.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", dbLog)
 	if err != nil {
 		logger.Errorf("Failed to connect to database: %v", err)
-		return
+		os.Exit(1)
 	}
 
 	// Get device store - This contains session information
@@ -1517,13 +1496,13 @@ func main() {
 			logger.Infof("Created new device")
 		} else {
 			logger.Errorf("Failed to get device: %v", err)
-			return
+			os.Exit(1)
 		}
 	}
 
 	// WhatsApp rejects old client versions (405), so use the current one rather than
 	// the version compiled into the library. Retry, because the network may not be up
-	// yet at logon. After about 5 minutes the built-in version is kept.
+	// yet at logon. After 30 failed tries the built-in version is kept.
 	for attempt := 1; attempt <= 30; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		version, err := whatsmeow.GetLatestVersion(ctx, nil)
@@ -1540,14 +1519,14 @@ func main() {
 	client := whatsmeow.NewClient(deviceStore, logger)
 	if client == nil {
 		logger.Errorf("Failed to create WhatsApp client")
-		return
+		os.Exit(1)
 	}
 
 	// Initialize message store
 	messageStore, err := NewMessageStore()
 	if err != nil {
 		logger.Errorf("Failed to initialize message store: %v", err)
-		return
+		os.Exit(1)
 	}
 	defer messageStore.Close()
 
@@ -1573,6 +1552,12 @@ func main() {
 		case *events.Connected:
 			logger.Infof("Connected to WhatsApp")
 
+		case *events.ClientOutdated:
+			// hypermeow stops reconnecting on this, so exit and let the supervisor
+			// restart the bridge, which fetches the current version again.
+			logger.Errorf("WhatsApp rejected the client version, exiting to restart")
+			os.Exit(1)
+
 		case *events.LoggedOut:
 			logger.Warnf("Device logged out, please scan QR code to log in again")
 		}
@@ -1588,7 +1573,7 @@ func main() {
 		err = client.Connect()
 		if err != nil {
 			logger.Errorf("Failed to connect: %v", err)
-			return
+			os.Exit(1)
 		}
 
 		// Print QR code for pairing with phone
@@ -1608,14 +1593,14 @@ func main() {
 			fmt.Println("\nSuccessfully connected and authenticated!")
 		case <-time.After(3 * time.Minute):
 			logger.Errorf("Timeout waiting for QR code scan")
-			return
+			os.Exit(1)
 		}
 	} else {
 		// Already logged in, just connect
 		err = client.Connect()
 		if err != nil {
 			logger.Errorf("Failed to connect: %v", err)
-			return
+			os.Exit(1)
 		}
 		connected <- true
 	}
@@ -1625,7 +1610,7 @@ func main() {
 
 	if !client.IsConnected() {
 		logger.Errorf("Failed to establish stable connection")
-		return
+		os.Exit(1)
 	}
 
 	fmt.Println("\n✓ Connected to WhatsApp! Type 'help' for commands.")
@@ -1654,7 +1639,7 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 	err := messageStore.db.QueryRow("SELECT name FROM chats WHERE jid = ?", chatJID).Scan(&existingName)
 	if err == nil && existingName != "" {
 		// Chat exists with a name, use that
-		logger.Infof("Using existing chat name for %s: %s", chatJID, existingName)
+		logger.Infof("Using existing chat name for %s", chatJID)
 		return existingName
 	}
 
@@ -1707,7 +1692,7 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 			}
 		}
 
-		logger.Infof("Using group name: %s", name)
+		logger.Infof("Resolved group name")
 	} else {
 		// This is an individual contact
 		logger.Infof("Getting name for contact: %s", chatJID)
@@ -1724,7 +1709,7 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 			name = jid.User
 		}
 
-		logger.Infof("Using contact name: %s", name)
+		logger.Infof("Resolved contact name")
 	}
 
 	return name
@@ -1859,13 +1844,8 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				} else {
 					syncedCount++
 					// Log successful message storage - metadata only, not content (see note above)
-					if mediaType != "" {
-						logger.Infof("Stored message: [%s] %s -> %s: [%s: %s]",
-							timestamp.Format("2006-01-02 15:04:05"), sender, chatJID, mediaType, filename)
-					} else {
-						logger.Infof("Stored message: [%s] %s -> %s (%d chars)",
-							timestamp.Format("2006-01-02 15:04:05"), sender, chatJID, len(content))
-					}
+					logger.Infof("Stored message: [%s] type=%q (%d chars)",
+						timestamp.Format("2006-01-02 15:04:05"), mediaType, len(content))
 				}
 			}
 		}
