@@ -37,14 +37,17 @@ if ($RegisterTask) {
         [Environment]::SetEnvironmentVariable('GOMEMLIMIT', $null, 'User')
     }
 
-    # Run hidden with output to the log, and restart the bridge whenever it exits.
+    # Run hidden with output to the log, and restart the bridge whenever it exits,
+    # waiting longer (up to 15 minutes) while it keeps exiting quickly.
     # The log is rotated (one old copy kept) before each start. The heap cap keeps
     # the bridge small (it idles around 12 MB).
     $dir = $BridgeDir -replace "'", "''"
     $bin = $Exe -replace "'", "''"
-    $cmd = "Set-Location '$dir'; `$env:GOMEMLIMIT = '64MiB'; while (`$true) { " +
+    $cmd = "Set-Location '$dir'; `$env:GOMEMLIMIT = '64MiB'; `$wait = 60; while (`$true) { " +
            "if ((Test-Path store\bridge.log) -and (Get-Item store\bridge.log).Length -gt 1MB) { Move-Item -Force store\bridge.log store\bridge.old.log }; " +
-           "& '$bin' *>> store\bridge.log; Start-Sleep 60 }"
+           "`$start = Get-Date; & '$bin' *>> store\bridge.log; " +
+           "if (((Get-Date) - `$start).TotalMinutes -lt 10) { Start-Sleep `$wait; `$wait = [Math]::Min(`$wait * 2, 900) } " +
+           "else { `$wait = 60; Start-Sleep `$wait } }"
     $action  = New-ScheduledTaskAction -Execute 'powershell.exe' `
         -Argument "-NoProfile -WindowStyle Hidden -Command `"$cmd`"" -WorkingDirectory $BridgeDir
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
