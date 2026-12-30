@@ -1138,9 +1138,8 @@ func extractDirectPathFromURL(url string) string {
 
 	pathPart := parts[1]
 
-	// Remove query parameters
-	pathPart = strings.SplitN(pathPart, "?", 2)[0]
-
+	// Keep the query string: it carries the download's auth parameters, and the
+	// library appends "&hash=..." to it.
 	// Create proper direct path format
 	return "/" + pathPart
 }
